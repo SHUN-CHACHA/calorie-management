@@ -246,7 +246,7 @@
 // ============================================================
 // 設定
 // ============================================================
-const GAS_URL   = "https://script.google.com/macros/s/AKfycbyomAwSEp7laa7Yk9ug-lIfq9Wd-MDRj5epxsdR4wcIifM97xxGydlSbX3Fw-1qHd1dWQ/exec"; // ← デプロイ後に差し替え
+const GAS_URL   = "YOUR_GAS_WEB_APP_URL"; // ← デプロイ後に差し替え
 const CLAUDE_API = "https://api.anthropic.com/v1/messages";
 const TARGET_KCAL = 2000;
 
@@ -288,7 +288,7 @@ async function loadAllLogs() {
     return;
   }
   try {
-    const res = await fetch(`${GAS_URL}?action=get&date=all`);
+    const res = await fetch(`${GAS_URL}?action=get&date=all`, { redirect: "follow" });
     const data = await res.json();
     if (data.ok) logs = data.logs || {};
   } catch {
@@ -306,6 +306,8 @@ async function saveLog(dateStr, meal) {
   try {
     await fetch(GAS_URL, {
       method: "POST",
+      redirect: "follow",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify({ action: "add", date: dateStr, ...meal })
     });
   } catch { console.warn("GAS保存失敗。ローカルのみ保存済み。"); }
@@ -320,6 +322,8 @@ async function deleteLog(dateStr, index) {
   try {
     await fetch(GAS_URL, {
       method: "POST",
+      redirect: "follow",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify({ action: "delete", date: dateStr, index })
     });
   } catch { console.warn("GAS削除失敗。ローカルのみ削除済み。"); }
@@ -344,42 +348,39 @@ const SYSTEM_ANALYZE = `あなたは日本の管理栄養士です。ユーザ�
 最終的に必ずJSON形式のみで返答（前置き・説明・マークダウン不要）：
 {"calories":整数,"source":"search"|"calc"|"estimate","breakdown":"内訳","advice":"アドバイス2〜3文"}`;
 
+// Claude API は GAS 経由で呼ぶ（CORS回避）
 async function callClaudeWithSearch(mealText) {
-  const messages = [{ role: "user", content: `食事内容：${mealType}「${mealText}」\n\n上記を解析してください。` }];
-  for (let turn = 0; turn < 4; turn++) {
-    const res = await fetch(CLAUDE_API, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: "claude-sonnet-4-6", max_tokens: 1000,
-        system: SYSTEM_ANALYZE,
-        tools: [{ type: "web_search_20250305", name: "web_search" }],
-        messages
-      })
-    });
-    const data = await res.json();
-    if (data.stop_reason === "end_turn") return data.content?.find(b => b.type === "text")?.text || "";
-    if (data.stop_reason === "tool_use") {
-      setLoadingText("🔍 Web検索中…");
-      messages.push({ role: "assistant", content: data.content });
-      const results = (data.content||[]).filter(b=>b.type==="tool_use")
-        .map(b=>({ type:"tool_result", tool_use_id: b.id, content: JSON.stringify(b.input||{}) }));
-      messages.push({ role: "user", content: results });
-      continue;
-    }
-    return data.content?.find(b=>b.type==="text")?.text || "";
+  if (GAS_URL === "YOUR_GAS_WEB_APP_URL") {
+    throw new Error("GAS_URL が設定されていません");
   }
-  return "";
-}
-
-async function callClaude(prompt, system) {
-  const res = await fetch(CLAUDE_API, {
+  const res = await fetch(GAS_URL, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 1000, system, messages:[{role:"user",content:prompt}] })
+    redirect: "follow",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify({ action: "analyze", mealType, mealText })
   });
   const data = await res.json();
-  return data.content?.[0]?.text || "";
+  if (!data.ok) throw new Error(data.error || "GASエラー");
+  // GASから直接parsedデータが返るのでJSON文字列に変換して返す
+  return JSON.stringify({
+    calories: data.calories,
+    source:   data.source,
+    breakdown: data.breakdown,
+    advice:   data.advice
+  });
+}
+
+// 週間アドバイスもGAS経由
+async function callClaude(prompt, system) {
+  if (GAS_URL === "YOUR_GAS_WEB_APP_URL") return "GAS_URLを設定してください。";
+  const res = await fetch(GAS_URL, {
+    method: "POST",
+    redirect: "follow",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify({ action: "weekAdvice", prompt, system })
+  });
+  const data = await res.json();
+  return data.text || "";
 }
 
 // ============================================================
